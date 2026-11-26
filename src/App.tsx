@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AdminPage } from './pages/AdminPage.tsx'
+import { ClinicStaffPage } from './pages/ClinicStaffPage.tsx'
 import { HomePage } from './pages/HomePage.tsx'
 import { PatientPage } from './pages/PatientPage.tsx'
 
@@ -23,6 +24,16 @@ export function App() {
 
   if (pathname === '/admin') {
     return <AdminPage onNavigate={navigate} />
+  }
+
+  const staffMatch = pathname.match(/^\/c\/([^/]+)\/staff$/)
+  if (staffMatch) {
+    return (
+      <ClinicStaffPage
+        slug={decodeURIComponent(staffMatch[1])}
+        onNavigate={navigate}
+      />
+    )
   }
 
   const clinicMatch = pathname.match(/^\/c\/([^/]+)$/)

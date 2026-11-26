@@ -43,3 +43,22 @@ export interface VerifiedTicketStatus {
   waiting_count: number
   updated_at: string
 }
+
+export interface ClinicStaff {
+  id: string
+  clinic_id: string
+  login_id: string
+  display_name: string
+  is_active: boolean
+  created_at: string
+}
+
+export interface StaffSessionInfo {
+  token: string
+  clinic: Clinic
+  staff: {
+    id: string
+    login_id: string
+    display_name: string
+  }
+}

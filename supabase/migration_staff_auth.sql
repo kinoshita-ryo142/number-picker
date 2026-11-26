@@ -1,0 +1,504 @@
+-- 既存プロジェクト向けマイグレーション:
+-- 管理者によるクリニック登録・スタッフアカウント管理 + クリニック別スタッフログイン対応
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- 1. システム管理者テーブル
+CREATE TABLE IF NOT EXISTS public.admin_users (
+  user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.admin_users ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "admin_users_self_select" ON public.admin_users;
+CREATE POLICY "admin_users_self_select"
+  ON public.admin_users
+  FOR SELECT
+  TO authenticated
+  USING (auth.uid() = user_id);
+
+-- 既存のクリニックオーナーを初期管理者として登録
+INSERT INTO public.admin_users (user_id)
+SELECT DISTINCT owner_user_id FROM public.clinics
+ON CONFLICT (user_id) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.admin_users WHERE user_id = auth.uid()
+  );
+$$;
+
+-- clinics テーブルの RLS を管理者権限ベースに更新
+DROP POLICY IF EXISTS "clinics_owner_all" ON public.clinics;
+DROP POLICY IF EXISTS "clinics_admin_all" ON public.clinics;
+CREATE POLICY "clinics_admin_all"
+  ON public.clinics
+  FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+-- 2. クリニック別スタッフアカウントテーブル
+CREATE TABLE IF NOT EXISTS public.clinic_staff (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL REFERENCES public.clinics(id) ON DELETE CASCADE,
+  login_id text NOT NULL,
+  display_name text NOT NULL DEFAULT '',
+  password_hash text NOT NULL,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, login_id)
+);
+
+ALTER TABLE public.clinic_staff ENABLE ROW LEVEL SECURITY;
+
+-- 3. スタッフログインセッションテーブル
+CREATE TABLE IF NOT EXISTS public.clinic_staff_sessions (
+  token text PRIMARY KEY,
+  staff_id uuid NOT NULL REFERENCES public.clinic_staff(id) ON DELETE CASCADE,
+  clinic_id uuid NOT NULL REFERENCES public.clinics(id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.clinic_staff_sessions ENABLE ROW LEVEL SECURITY;
+
+-- 4. 管理者用スタッフ管理 RPC
+CREATE OR REPLACE FUNCTION public.admin_list_clinic_staff(p_clinic_id uuid)
+RETURNS TABLE (
+  id uuid,
+  clinic_id uuid,
+  login_id text,
+  display_name text,
+  is_active boolean,
+  created_at timestamptz
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION '管理者権限が必要です';
+  END IF;
+
+  RETURN QUERY
+  SELECT cs.id, cs.clinic_id, cs.login_id, cs.display_name, cs.is_active, cs.created_at
+  FROM public.clinic_staff cs
+  WHERE cs.clinic_id = p_clinic_id
+  ORDER BY cs.created_at ASC;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_create_clinic_staff(
+  p_clinic_id uuid,
+  p_login_id text,
+  p_display_name text,
+  p_password text
+)
+RETURNS TABLE (
+  id uuid,
+  clinic_id uuid,
+  login_id text,
+  display_name text,
+  is_active boolean,
+  created_at timestamptz
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_login_id text := lower(trim(p_login_id));
+  v_display_name text := trim(coalesce(p_display_name, ''));
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION '管理者権限が必要です';
+  END IF;
+
+  IF v_login_id = '' THEN
+    RAISE EXCEPTION 'ログインIDを入力してください';
+  END IF;
+
+  IF length(p_password) < 6 THEN
+    RAISE EXCEPTION 'パスワードは6文字以上で入力してください';
+  END IF;
+
+  IF v_display_name = '' THEN
+    v_display_name := v_login_id;
+  END IF;
+
+  RETURN QUERY
+  INSERT INTO public.clinic_staff (clinic_id, login_id, display_name, password_hash)
+  VALUES (
+    p_clinic_id,
+    v_login_id,
+    v_display_name,
+    extensions.crypt(p_password, extensions.gen_salt('bf'))
+  )
+  RETURNING
+    clinic_staff.id,
+    clinic_staff.clinic_id,
+    clinic_staff.login_id,
+    clinic_staff.display_name,
+    clinic_staff.is_active,
+    clinic_staff.created_at;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_update_clinic_staff(
+  p_staff_id uuid,
+  p_display_name text DEFAULT NULL,
+  p_is_active boolean DEFAULT NULL,
+  p_new_password text DEFAULT NULL
+)
+RETURNS TABLE (
+  id uuid,
+  clinic_id uuid,
+  login_id text,
+  display_name text,
+  is_active boolean,
+  created_at timestamptz
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION '管理者権限が必要です';
+  END IF;
+
+  IF p_new_password IS NOT NULL AND p_new_password <> '' AND length(p_new_password) < 6 THEN
+    RAISE EXCEPTION 'パスワードは6文字以上で入力してください';
+  END IF;
+
+  RETURN QUERY
+  UPDATE public.clinic_staff cs
+  SET
+    display_name = COALESCE(NULLIF(trim(p_display_name), ''), cs.display_name),
+    is_active = COALESCE(p_is_active, cs.is_active),
+    password_hash = CASE
+      WHEN p_new_password IS NOT NULL AND p_new_password <> ''
+        THEN extensions.crypt(p_new_password, extensions.gen_salt('bf'))
+      ELSE cs.password_hash
+    END
+  WHERE cs.id = p_staff_id
+  RETURNING cs.id, cs.clinic_id, cs.login_id, cs.display_name, cs.is_active, cs.created_at;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_delete_clinic_staff(p_staff_id uuid)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION '管理者権限が必要です';
+  END IF;
+
+  DELETE FROM public.clinic_staff WHERE id = p_staff_id;
+END;
+$$;
+
+-- 5. クリニック別スタッフ認証・発券・管理 RPC
+CREATE OR REPLACE FUNCTION public.staff_login(
+  p_slug text,
+  p_login_id text,
+  p_password text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_clinic public.clinics%ROWTYPE;
+  v_staff public.clinic_staff%ROWTYPE;
+  v_token text;
+BEGIN
+  SELECT * INTO v_clinic
+  FROM public.clinics
+  WHERE slug = lower(trim(p_slug));
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT * INTO v_staff
+  FROM public.clinic_staff
+  WHERE clinic_id = v_clinic.id
+    AND login_id = lower(trim(p_login_id))
+    AND is_active = true
+    AND password_hash = extensions.crypt(p_password, password_hash);
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  DELETE FROM public.clinic_staff_sessions
+  WHERE staff_id = v_staff.id AND expires_at <= now();
+
+  v_token := encode(extensions.gen_random_bytes(32), 'hex');
+
+  INSERT INTO public.clinic_staff_sessions (token, staff_id, clinic_id, expires_at)
+  VALUES (v_token, v_staff.id, v_clinic.id, now() + interval '24 hours');
+
+  RETURN jsonb_build_object(
+    'token', v_token,
+    'clinic', jsonb_build_object(
+      'id', v_clinic.id,
+      'owner_user_id', v_clinic.owner_user_id,
+      'name', v_clinic.name,
+      'slug', v_clinic.slug,
+      'current_session_id', v_clinic.current_session_id,
+      'created_at', v_clinic.created_at
+    ),
+    'staff', jsonb_build_object(
+      'id', v_staff.id,
+      'login_id', v_staff.login_id,
+      'display_name', v_staff.display_name
+    )
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_get_session_info(p_token text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_clinic public.clinics%ROWTYPE;
+  v_staff public.clinic_staff%ROWTYPE;
+BEGIN
+  SELECT c.* INTO v_clinic
+  FROM public.clinic_staff_sessions s
+  JOIN public.clinic_staff st ON st.id = s.staff_id
+  JOIN public.clinics c ON c.id = s.clinic_id
+  WHERE s.token = p_token
+    AND s.expires_at > now()
+    AND st.is_active = true;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT st.* INTO v_staff
+  FROM public.clinic_staff_sessions s
+  JOIN public.clinic_staff st ON st.id = s.staff_id
+  WHERE s.token = p_token;
+
+  RETURN jsonb_build_object(
+    'token', p_token,
+    'clinic', jsonb_build_object(
+      'id', v_clinic.id,
+      'owner_user_id', v_clinic.owner_user_id,
+      'name', v_clinic.name,
+      'slug', v_clinic.slug,
+      'current_session_id', v_clinic.current_session_id,
+      'created_at', v_clinic.created_at
+    ),
+    'staff', jsonb_build_object(
+      'id', v_staff.id,
+      'login_id', v_staff.login_id,
+      'display_name', v_staff.display_name
+    )
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_logout(p_token text)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  DELETE FROM public.clinic_staff_sessions WHERE token = p_token;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_get_tickets(p_token text)
+RETURNS SETOF public.tickets
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_clinic_id uuid;
+  v_session_id integer;
+BEGIN
+  SELECT c.id, c.current_session_id
+  INTO v_clinic_id, v_session_id
+  FROM public.clinic_staff_sessions s
+  JOIN public.clinic_staff st ON st.id = s.staff_id
+  JOIN public.clinics c ON c.id = s.clinic_id
+  WHERE s.token = p_token
+    AND s.expires_at > now()
+    AND st.is_active = true;
+
+  IF v_clinic_id IS NULL THEN
+    RAISE EXCEPTION 'UNAUTHORIZED';
+  END IF;
+
+  RETURN QUERY
+  SELECT t.*
+  FROM public.tickets t
+  WHERE t.clinic_id = v_clinic_id
+    AND t.session_id = v_session_id
+  ORDER BY t.ticket_number ASC;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_issue_ticket(p_token text)
+RETURNS public.tickets
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_clinic_id uuid;
+  v_session_id integer;
+  v_next_number integer;
+  v_passcode text;
+  v_ticket public.tickets%ROWTYPE;
+BEGIN
+  SELECT s.clinic_id INTO v_clinic_id
+  FROM public.clinic_staff_sessions s
+  JOIN public.clinic_staff st ON st.id = s.staff_id
+  WHERE s.token = p_token
+    AND s.expires_at > now()
+    AND st.is_active = true;
+
+  IF v_clinic_id IS NULL THEN
+    RAISE EXCEPTION 'UNAUTHORIZED';
+  END IF;
+
+  SELECT current_session_id INTO v_session_id
+  FROM public.clinics
+  WHERE id = v_clinic_id
+  FOR UPDATE;
+
+  SELECT COALESCE(MAX(ticket_number), 0) + 1 INTO v_next_number
+  FROM public.tickets
+  WHERE clinic_id = v_clinic_id
+    AND session_id = v_session_id;
+
+  v_passcode := lpad((floor(random() * 10000))::int::text, 4, '0');
+
+  INSERT INTO public.tickets (clinic_id, session_id, ticket_number, passcode, status)
+  VALUES (v_clinic_id, v_session_id, v_next_number, v_passcode, 'waiting')
+  RETURNING * INTO v_ticket;
+
+  RETURN v_ticket;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_update_ticket_status(
+  p_token text,
+  p_ticket_id uuid,
+  p_status text
+)
+RETURNS public.tickets
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_clinic_id uuid;
+  v_ticket public.tickets%ROWTYPE;
+BEGIN
+  SELECT s.clinic_id INTO v_clinic_id
+  FROM public.clinic_staff_sessions s
+  JOIN public.clinic_staff st ON st.id = s.staff_id
+  WHERE s.token = p_token
+    AND s.expires_at > now()
+    AND st.is_active = true;
+
+  IF v_clinic_id IS NULL THEN
+    RAISE EXCEPTION 'UNAUTHORIZED';
+  END IF;
+
+  IF p_status NOT IN ('waiting', 'calling', 'done', 'cancelled') THEN
+    RAISE EXCEPTION 'INVALID_STATUS';
+  END IF;
+
+  UPDATE public.tickets
+  SET
+    status = p_status,
+    called_at = CASE WHEN p_status = 'calling' THEN now() ELSE called_at END,
+    completed_at = CASE WHEN p_status IN ('done', 'cancelled') THEN now() ELSE completed_at END
+  WHERE id = p_ticket_id
+    AND clinic_id = v_clinic_id
+  RETURNING * INTO v_ticket;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'TICKET_NOT_FOUND';
+  END IF;
+
+  RETURN v_ticket;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_reset_queue_session(p_token text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_clinic_id uuid;
+  v_next_session integer;
+BEGIN
+  SELECT s.clinic_id INTO v_clinic_id
+  FROM public.clinic_staff_sessions s
+  JOIN public.clinic_staff st ON st.id = s.staff_id
+  WHERE s.token = p_token
+    AND s.expires_at > now()
+    AND st.is_active = true;
+
+  IF v_clinic_id IS NULL THEN
+    RAISE EXCEPTION 'UNAUTHORIZED';
+  END IF;
+
+  UPDATE public.clinics
+  SET current_session_id = current_session_id + 1
+  WHERE id = v_clinic_id
+  RETURNING current_session_id INTO v_next_session;
+
+  UPDATE public.clinic_queue_state
+  SET
+    session_id = v_next_session,
+    current_number = NULL,
+    waiting_count = 0,
+    updated_at = now()
+  WHERE clinic_id = v_clinic_id;
+
+  RETURN v_next_session;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_list_clinic_staff(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_create_clinic_staff(uuid, text, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_update_clinic_staff(uuid, text, boolean, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_delete_clinic_staff(uuid) TO authenticated;
+
+GRANT EXECUTE ON FUNCTION public.staff_login(text, text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.staff_get_session_info(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.staff_logout(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.staff_get_tickets(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.staff_issue_ticket(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.staff_update_ticket_status(text, uuid, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.staff_reset_queue_session(text) TO anon, authenticated;

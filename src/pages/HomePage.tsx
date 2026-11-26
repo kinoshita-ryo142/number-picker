@@ -6,13 +6,21 @@ interface HomePageProps {
 }
 
 export function HomePage({ onNavigate }: HomePageProps) {
-  const [slug, setSlug] = useState('')
+  const [patientSlug, setPatientSlug] = useState('')
+  const [staffSlug, setStaffSlug] = useState('')
 
   const handleOpenClinic = (e: FormEvent) => {
     e.preventDefault()
-    const cleaned = slug.trim().toLowerCase()
+    const cleaned = patientSlug.trim().toLowerCase()
     if (!cleaned) return
     onNavigate(`/c/${cleaned}`)
+  }
+
+  const handleOpenStaff = (e: FormEvent) => {
+    e.preventDefault()
+    const cleaned = staffSlug.trim().toLowerCase()
+    if (!cleaned) return
+    onNavigate(`/c/${cleaned}/staff`)
   }
 
   return (
@@ -21,7 +29,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
         <p className="badge">クリニック向け 順番待ちアプリ</p>
         <h1>順番待ち確認システム</h1>
         <p className="muted">
-          病院スタッフは管理画面から番号と4桁PINを発行し、患者様はスマートフォンから現在の待ち人数をリアルタイムで確認できます。
+          管理者がクリニックとスタッフアカウントを登録し、各クリニックのスタッフは専用ログイン画面から番号発券・呼び出しを行えます。
         </p>
 
         <div className="action-stack">
@@ -30,9 +38,28 @@ export function HomePage({ onNavigate }: HomePageProps) {
             className="btn btn-primary btn-lg"
             onClick={() => onNavigate('/admin')}
           >
-            病院スタッフ用 管理画面へ
+            システム管理者ログインへ
           </button>
         </div>
+      </section>
+
+      <section className="card">
+        <h2>クリニック スタッフログイン</h2>
+        <p className="muted small">
+          クリニックごとのスタッフ専用画面（発券・呼び出し）を開くにはクリニックIDを入力してください。
+        </p>
+        <form className="inline-form" onSubmit={handleOpenStaff}>
+          <input
+            type="text"
+            placeholder="例: sakura-clinic"
+            value={staffSlug}
+            onChange={(e) => setStaffSlug(e.target.value)}
+            aria-label="スタッフ用クリニックID"
+          />
+          <button type="submit" className="btn btn-secondary">
+            ログインへ
+          </button>
+        </form>
       </section>
 
       <section className="card">
@@ -44,9 +71,9 @@ export function HomePage({ onNavigate }: HomePageProps) {
           <input
             type="text"
             placeholder="例: sakura-clinic"
-            value={slug}
-            onChange={(e) => setSlug(e.target.value)}
-            aria-label="クリニックID"
+            value={patientSlug}
+            onChange={(e) => setPatientSlug(e.target.value)}
+            aria-label="患者様用クリニックID"
           />
           <button type="submit" className="btn btn-secondary">
             開く
