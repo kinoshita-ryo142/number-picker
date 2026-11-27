@@ -45,6 +45,32 @@ CREATE POLICY "clinics_admin_all"
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+-- clinics 更新時（クリニック名変更など）にも clinic_queue_state を確実に同期
+CREATE OR REPLACE FUNCTION public.sync_clinic_to_queue_state()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.clinic_queue_state (clinic_id, slug, clinic_name, session_id)
+  VALUES (NEW.id, NEW.slug, NEW.name, NEW.current_session_id)
+  ON CONFLICT (clinic_id) DO UPDATE
+  SET
+    slug = EXCLUDED.slug,
+    clinic_name = EXCLUDED.clinic_name,
+    session_id = EXCLUDED.session_id,
+    updated_at = now();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_sync_clinic_to_queue_state ON public.clinics;
+CREATE TRIGGER trg_sync_clinic_to_queue_state
+  AFTER INSERT OR UPDATE ON public.clinics
+  FOR EACH ROW
+  EXECUTE FUNCTION public.sync_clinic_to_queue_state();
+
 -- 2. クリニック別スタッフアカウントテーブル
 CREATE TABLE IF NOT EXISTS public.clinic_staff (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -35,6 +35,12 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
   const [passwordEditId, setPasswordEditId] = useState<string | null>(null)
   const [passwordEditValue, setPasswordEditValue] = useState('')
+  const [editingClinicName, setEditingClinicName] = useState(false)
+  const [editClinicNameValue, setEditClinicNameValue] = useState('')
+  const [clinicManageError, setClinicManageError] = useState<string | null>(null)
+  const [clinicManageMessage, setClinicManageMessage] = useState<string | null>(null)
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('')
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -177,6 +183,64 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     setClinicFormMessage(`「${data.name}」を登録しました。続けてスタッフアカウントを設定できます。`)
     setClinics((prev) => [data, ...prev])
     setSelectedClinicId(data.id)
+  }
+
+  const handleUpdateClinicName = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!selectedClinicId) return
+    const trimmed = editClinicNameValue.trim()
+    if (!trimmed) {
+      setClinicManageError('クリニック名を入力してください。')
+      return
+    }
+
+    setClinicManageError(null)
+    setClinicManageMessage(null)
+    setBusy(true)
+    const { data, error } = await supabase
+      .from('clinics')
+      .update({ name: trimmed })
+      .eq('id', selectedClinicId)
+      .select('*')
+      .single<Clinic>()
+    setBusy(false)
+
+    if (error) {
+      setClinicManageError(error.message)
+      return
+    }
+
+    setClinics((prev) => prev.map((c) => (c.id === data.id ? data : c)))
+    setEditingClinicName(false)
+    setClinicManageMessage(`クリニック名を「${data.name}」に変更しました。`)
+  }
+
+  const handleDeleteClinic = async () => {
+    const target = clinics.find((c) => c.id === selectedClinicId)
+    if (!target) return
+    if (deleteConfirmInput.trim() !== target.slug) {
+      setClinicManageError(`確認用のURLスラッグ（${target.slug}）が一致しません。`)
+      return
+    }
+
+    setClinicManageError(null)
+    setClinicManageMessage(null)
+    setBusy(true)
+    const { error } = await supabase.from('clinics').delete().eq('id', target.id)
+    setBusy(false)
+
+    if (error) {
+      setClinicManageError(error.message)
+      return
+    }
+
+    const remaining = clinics.filter((c) => c.id !== target.id)
+    setClinics(remaining)
+    setSelectedClinicId(remaining[0]?.id ?? null)
+    setConfirmDeleteOpen(false)
+    setDeleteConfirmInput('')
+    setEditingClinicName(false)
+    setClinicFormMessage(`クリニック「${target.name}」を削除しました。`)
   }
 
   const handleCreateStaff = async (e: FormEvent) => {
@@ -470,6 +534,11 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                       setStaffError(null)
                       setStaffMessage(null)
                       setPasswordEditId(null)
+                      setEditingClinicName(false)
+                      setConfirmDeleteOpen(false)
+                      setDeleteConfirmInput('')
+                      setClinicManageError(null)
+                      setClinicManageMessage(null)
                     }}
                   >
                     <strong>{c.name}</strong>
@@ -491,10 +560,110 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               <div className="row-between">
                 <div>
                   <p className="badge">選択中のクリニック</p>
-                  <h2>{selectedClinic.name}</h2>
+                  {!editingClinicName ? (
+                    <h2>{selectedClinic.name}</h2>
+                  ) : null}
+                  <span className="muted small mono">slug: {selectedClinic.slug}</span>
                 </div>
-                <span className="muted small mono">slug: {selectedClinic.slug}</span>
+                <div className="ticket-actions">
+                  {!editingClinicName && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setEditClinicNameValue(selectedClinic.name)
+                        setEditingClinicName(true)
+                        setConfirmDeleteOpen(false)
+                        setClinicManageError(null)
+                        setClinicManageMessage(null)
+                      }}
+                    >
+                      クリニック名を変更
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline btn-sm"
+                    onClick={() => {
+                      setConfirmDeleteOpen((prev) => !prev)
+                      setDeleteConfirmInput('')
+                      setEditingClinicName(false)
+                      setClinicManageError(null)
+                      setClinicManageMessage(null)
+                    }}
+                  >
+                    クリニックを削除
+                  </button>
+                </div>
               </div>
+
+              {editingClinicName && (
+                <form className="inline-form" onSubmit={handleUpdateClinicName}>
+                  <input
+                    type="text"
+                    required
+                    value={editClinicNameValue}
+                    onChange={(e) => setEditClinicNameValue(e.target.value)}
+                    placeholder="新しいクリニック名"
+                    aria-label="新しいクリニック名"
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setEditingClinicName(false)}
+                  >
+                    キャンセル
+                  </button>
+                </form>
+              )}
+
+              {clinicManageError && <p className="alert alert-error">{clinicManageError}</p>}
+              {clinicManageMessage && <p className="alert alert-info">{clinicManageMessage}</p>}
+
+              {confirmDeleteOpen && (
+                <div className="danger-confirm-box">
+                  <h3>本当に「{selectedClinic.name}」を削除しますか？</h3>
+                  <p className="small">
+                    この操作は取り消せません。クリニックに登録されたスタッフアカウント、発券・順番待ち履歴、患者様用URL（
+                    <code>/c/{selectedClinic.slug}</code>）がすべて完全に削除されます。
+                  </p>
+                  <label className="danger-confirm-label">
+                    <span>
+                      削除を実行するには、URLスラッグ「<strong>{selectedClinic.slug}</strong>
+                      」を入力してください
+                    </span>
+                    <input
+                      type="text"
+                      value={deleteConfirmInput}
+                      onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                      placeholder={selectedClinic.slug}
+                    />
+                  </label>
+                  <div className="url-actions">
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={busy || deleteConfirmInput.trim() !== selectedClinic.slug}
+                      onClick={() => void handleDeleteClinic()}
+                    >
+                      本当に削除する
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setConfirmDeleteOpen(false)
+                        setDeleteConfirmInput('')
+                      }}
+                    >
+                      キャンセル
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="clinic-urls-box">
                 <div className="clinic-url-row">

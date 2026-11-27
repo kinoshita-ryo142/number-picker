@@ -255,6 +255,43 @@ input:focus {
   background: #fef2f2;
 }
 
+.btn-danger {
+  background: var(--danger);
+  color: #fff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #991b1b;
+}
+
+.danger-confirm-box {
+  margin-top: 14px;
+  padding: 16px;
+  border-radius: 12px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.danger-confirm-box h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--danger);
+}
+
+.danger-confirm-box p {
+  margin: 0;
+}
+
+.danger-confirm-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.88rem;
+}
+
 .btn-text {
   background: transparent;
   color: var(--muted);
