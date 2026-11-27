@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { SubmitEvent } from 'react'
+import { Alert, Badge, Button, Card, FormField, Input, PageContainer } from '../components/ui.tsx'
 import { isSupabaseConfigured, supabase } from '../lib/supabase.ts'
 import { playCallChime } from '../lib/sound.ts'
 import type { ClinicQueueState, VerifiedTicketStatus } from '../types/queue.ts'
@@ -142,7 +143,7 @@ export function PatientPage({ slug }: PatientPageProps) {
     }
   }, [clinicInfo, credentials, verifyTicket])
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = async (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault()
     const num = Number.parseInt(ticketInput, 10)
     const pin = passcodeInput.trim()
@@ -166,49 +167,56 @@ export function PatientPage({ slug }: PatientPageProps) {
 
   if (!isSupabaseConfigured) {
     return (
-      <main className="container narrow">
-        <section className="card">
-          <h1>設定エラー</h1>
-          <p className="muted">接続設定が完了していません。クリニックスタッフへお知らせください。</p>
-        </section>
-      </main>
+      <PageContainer narrow>
+        <Card>
+          <h1 className="text-xl font-bold">設定エラー</h1>
+          <p className="mt-2 text-slate-600">
+            接続設定が完了していません。クリニックスタッフへお知らせください。
+          </p>
+        </Card>
+      </PageContainer>
     )
   }
 
   if (loadingClinic) {
     return (
-      <main className="container narrow">
-        <p className="muted center">読み込み中...</p>
-      </main>
+      <PageContainer narrow>
+        <p className="text-center text-slate-600">読み込み中...</p>
+      </PageContainer>
     )
   }
 
   if (notFound || !clinicInfo) {
     return (
-      <main className="container narrow">
-        <section className="card">
-          <h1>クリニックが見つかりません</h1>
-          <p className="muted">URLが正しいか、受付のQRコードをもう一度ご確認ください。</p>
-        </section>
-      </main>
+      <PageContainer narrow>
+        <Card>
+          <h1 className="text-xl font-bold">クリニックが見つかりません</h1>
+          <p className="mt-2 text-slate-600">
+            URLが正しいか、受付のQRコードをもう一度ご確認ください。
+          </p>
+        </Card>
+      </PageContainer>
     )
   }
 
   return (
-    <main className="container narrow">
-      <section className="card patient-header">
-        <p className="badge">順番待ち確認</p>
-        <h1>{clinicInfo.clinic_name}</h1>
-        <p className="muted small">画面を開いたままにしておくと自動で最新状態に更新されます。</p>
-      </section>
+    <PageContainer narrow>
+      <Card>
+        <Badge className="mb-1.5">順番待ち確認</Badge>
+        <h1 className="mt-1 mb-2 text-[1.6rem] leading-tight font-bold">
+          {clinicInfo.clinic_name}
+        </h1>
+        <p className="text-sm text-slate-600">
+          画面を開いたままにしておくと自動で最新状態に更新されます。
+        </p>
+      </Card>
 
       {!verified ? (
-        <section className="card">
-          <h2>受付番号とパスワードを入力</h2>
-          <form className="form-stack" onSubmit={handleSubmit}>
-            <label>
-              受付番号
-              <input
+        <Card>
+          <h2 className="mb-3 text-lg font-bold">受付番号とパスワードを入力</h2>
+          <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
+            <FormField label="受付番号">
+              <Input
                 type="text"
                 inputMode="numeric"
                 pattern="[0-9]*"
@@ -217,10 +225,9 @@ export function PatientPage({ slug }: PatientPageProps) {
                 value={ticketInput}
                 onChange={(e) => setTicketInput(e.target.value)}
               />
-            </label>
-            <label>
-              パスワード（数字4桁）
-              <input
+            </FormField>
+            <FormField label="パスワード（数字4桁）">
+              <Input
                 type="text"
                 inputMode="numeric"
                 pattern="[0-9]{4}"
@@ -230,32 +237,36 @@ export function PatientPage({ slug }: PatientPageProps) {
                 value={passcodeInput}
                 onChange={(e) => setPasscodeInput(e.target.value)}
               />
-            </label>
-            {errorMsg && <p className="alert alert-error">{errorMsg}</p>}
-            <button type="submit" className="btn btn-primary btn-lg" disabled={checking}>
+            </FormField>
+            {errorMsg && <Alert variant="error">{errorMsg}</Alert>}
+            <Button type="submit" size="lg" disabled={checking}>
               {checking ? '確認中...' : '待ち人数を確認する'}
-            </button>
+            </Button>
           </form>
-        </section>
+        </Card>
       ) : (
-        <section className={`card status-card status-card-${verified.status}`}>
-          <div className="row-between">
-            <span className="muted">あなたの受付番号</span>
-            <strong className="my-number">{verified.ticket_number} 番</strong>
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-slate-600">あなたの受付番号</span>
+            <strong className="text-2xl">{verified.ticket_number} 番</strong>
           </div>
 
           {verified.status === 'waiting' && (
-            <div className="wait-hero">
+            <div className="my-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-6 text-center">
               {verified.ahead_count === 0 ? (
                 <>
-                  <p className="wait-emphasis">まもなく順番です</p>
-                  <p className="muted">待合室の近くでお待ちください。</p>
+                  <p className="mb-1.5 text-2xl font-bold text-brand">まもなく順番です</p>
+                  <p className="text-slate-600">待合室の近くでお待ちください。</p>
                 </>
               ) : (
                 <>
-                  <p className="wait-label">あなたの前に待っている人数</p>
-                  <p className="wait-count">
-                    あと <strong>{verified.ahead_count}</strong> 人
+                  <p className="text-[0.95rem] text-slate-600">あなたの前に待っている人数</p>
+                  <p className="mt-2 text-2xl">
+                    あと{' '}
+                    <strong className="mx-1 text-5xl font-bold text-brand">
+                      {verified.ahead_count}
+                    </strong>{' '}
+                    人
                   </p>
                 </>
               )}
@@ -263,55 +274,56 @@ export function PatientPage({ slug }: PatientPageProps) {
           )}
 
           {verified.status === 'calling' && (
-            <div className="wait-hero calling">
-              <p className="wait-emphasis">お呼び出し中です！</p>
+            <div className="my-4 rounded-xl border border-amber-500 bg-amber-100 px-3 py-6 text-center">
+              <p className="mb-1.5 text-2xl font-bold text-brand">お呼び出し中です！</p>
               <p>診察室・受付までお越しください。</p>
             </div>
           )}
 
           {verified.status === 'done' && (
-            <div className="wait-hero">
-              <p className="wait-emphasis">診察が完了しました</p>
-              <p className="muted">ご来院ありがとうございました。</p>
+            <div className="my-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-6 text-center">
+              <p className="mb-1.5 text-2xl font-bold text-brand">診察が完了しました</p>
+              <p className="text-slate-600">ご来院ありがとうございました。</p>
             </div>
           )}
 
           {verified.status === 'cancelled' && (
-            <div className="wait-hero">
-              <p className="wait-emphasis">キャンセルされました</p>
-              <p className="muted">ご不明な点は受付スタッフまでお声がけください。</p>
+            <div className="my-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-6 text-center">
+              <p className="mb-1.5 text-2xl font-bold text-brand">キャンセルされました</p>
+              <p className="text-slate-600">ご不明な点は受付スタッフまでお声がけください。</p>
             </div>
           )}
 
-          <dl className="meta-list">
-            <div>
-              <dt>現在呼び出し中</dt>
-              <dd>{verified.current_number !== null ? `${verified.current_number} 番` : '準備中'}</dd>
+          <dl className="my-4 grid grid-cols-2 gap-2.5">
+            <div className="rounded-[10px] bg-slate-50 px-3 py-2.5">
+              <dt className="text-xs text-slate-600">現在呼び出し中</dt>
+              <dd className="mt-1 font-bold">
+                {verified.current_number !== null ? `${verified.current_number} 番` : '準備中'}
+              </dd>
             </div>
-            <div>
-              <dt>最終更新</dt>
-              <dd>{new Date(verified.updated_at).toLocaleTimeString('ja-JP')}</dd>
+            <div className="rounded-[10px] bg-slate-50 px-3 py-2.5">
+              <dt className="text-xs text-slate-600">最終更新</dt>
+              <dd className="mt-1 font-bold">
+                {new Date(verified.updated_at).toLocaleTimeString('ja-JP')}
+              </dd>
             </div>
           </dl>
 
-          <div className="patient-footer">
-            <label className="checkbox-row">
+          <div className="mt-3.5 flex flex-col gap-2.5 border-t border-slate-200 pt-3.5">
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600">
               <input
                 type="checkbox"
                 checked={soundEnabled}
-                onChange={(e) => {
-                  setSoundEnabled(e.target.checked)
-                  if (e.target.checked) playCallChime()
-                }}
+                onChange={(e) => setSoundEnabled(e.target.checked)}
               />
-              <span>呼び出し時に音でお知らせする（テスト音が鳴ります）</span>
+              呼び出し時にチャイム音を鳴らす
             </label>
-            <button type="button" className="btn btn-text" onClick={handleClear}>
-              別の番号で確認する
-            </button>
+            <Button variant="text" size="sm" onClick={handleClear}>
+              別の番号を確認する
+            </Button>
           </div>
-        </section>
+        </Card>
       )}
-    </main>
+    </PageContainer>
   )
 }
